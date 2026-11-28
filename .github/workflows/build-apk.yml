@@ -67,7 +67,11 @@ jobs:
           line=$(unzip -v "$APK" | grep 'libXlorie.so' || true)
           echo "$line"
           echo "$line" | grep -q 'Stored' || { echo "libXlorie.so is NOT stored (compressed)"; exit 1; }
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | grep -E 'libXlorie|Verification'
+          set -o pipefail
+          out=$("$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" || true)
+          echo "$out" | grep -E 'libXlorie|Verification'
+          echo "$out" | grep -E 'libXlorie' | grep -q 'BAD' && { echo "libXlorie.so is NOT 16KB-aligned"; exit 1; }
+          echo "OK: libXlorie.so stored and 16KB-aligned"
 
       - uses: actions/upload-artifact@v4
         with:
