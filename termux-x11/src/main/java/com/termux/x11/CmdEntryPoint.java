@@ -183,33 +183,83 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
         handler = new Handler();
         ctx = createContext();
 
-        String path = "lib/" + Build.SUPPORTED_ABIS[0] + "/libXlorie.so";
-        ClassLoader loader = CmdEntryPoint.class.getClassLoader();
-        URL res = loader != null ? loader.getResource(path) : null;
-        String libPath = res != null ? res.getFile().replace("file:", "") : null;
-        if (libPath == null || libPath.contains("base.apk!")) {
-            // Under targetSdk 36, library loading from apk inside app_process namespace fails.
-            // Fall back to the extracted library directory of the host app package
-            // (embedded X11: the host app is the package that carries libXlorie.so).
-            String pkg = getenv("TERMUX_X11_OVERRIDE_PACKAGE");
-            if (pkg == null)
-                pkg = "com.termux.x11";
-            libPath = "/data/data/" + pkg + "/lib/libXlorie.so";
+        loadNativeLibrary();
+    }
+
+    private static final String TAG = "CmdEntryPoint";
+
+    private static boolean tryLoad(String path, String source) {
+        try {
+            System.load(path);
+            String msg = "loaded libXlorie.so from " + source + ": " + path;
+            Log.i(TAG, msg);
+            System.err.println(msg);
+            return true;
+        } catch (UnsatisfiedLinkError | Exception e) {
+            String msg = "dlopen failed for " + path + " (" + source + "): " + e;
+            Log.e(TAG, msg, e);
+            System.err.println(msg);
+            return false;
         }
-        if (libPath != null) {
+    }
+
+    // libXlorie.so is packaged stored (uncompressed) and page-aligned so the linker
+    // can map it straight out of base.apk. Android 17 / targetSdk 36 refuses to load
+    // writable files, so copies under /data/data are only a last resort.
+    private static void loadNativeLibrary() {
+        String abi = Build.SUPPORTED_ABIS[0];
+        String entry = "lib/" + abi + "/libXlorie.so";
+        String pkg = getenv("TERMUX_X11_OVERRIDE_PACKAGE");
+        if (pkg == null)
+            pkg = "com.termux.x11";
+
+        String apk = getenv("TERMUX_X11_APK_PATH");
+        if (apk == null || apk.isEmpty()) {
+            ClassLoader loader = CmdEntryPoint.class.getClassLoader();
+            URL res = loader != null ? loader.getResource(entry) : null;
+            String file = res != null ? res.getFile().replace("file:", "") : null;
+            if (file != null && file.contains("!"))
+                apk = file.substring(0, file.indexOf('!'));
+        }
+
+        // (1) directly from base.apk (requires stored + aligned entry)
+        if (apk != null && !apk.isEmpty() && tryLoad(apk + "!/" + entry, "base.apk"))
+            return;
+
+        // (2) explicit override
+        String envLib = getenv("TERMUX_X11_LIB_PATH");
+        if (envLib != null && !envLib.isEmpty() && tryLoad(envLib, "TERMUX_X11_LIB_PATH"))
+            return;
+
+        // (3) read-only lib next to base.apk (lib/<abi>/libXlorie.so)
+        if (apk != null && apk.contains("/")) {
+            String abiDir = abi.startsWith("arm64") ? "arm64" : abi.startsWith("armeabi") ? "arm" : abi;
+            String dir = apk.substring(0, apk.lastIndexOf('/'));
+            for (String d : new String[]{abiDir, abi}) {
+                if (tryLoad(dir + "/lib/" + d + "/libXlorie.so", "next to base.apk"))
+                    return;
+            }
+        }
+
+        // (4) last resort: /data/data copy, made read-only first
+        String dataLib = "/data/data/" + pkg + "/lib/libXlorie.so";
+        java.io.File f = new java.io.File(dataLib);
+        if (f.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            f.setWritable(false, false);
+            f.setReadable(true, false);
+            f.setExecutable(false, false);
             try {
-                System.load(libPath);
-            } catch (UnsatisfiedLinkError | Exception e) {
-                Log.e("CmdEntryPoint", "Failed to dlopen " + libPath, e);
-                System.err.println("Failed to load native library. Did you install the right apk? Try the universal one.");
-                System.exit(134);
+                Runtime.getRuntime().exec(new String[]{"chmod", "0444", dataLib}).waitFor();
+            } catch (Exception ignored) {
             }
-        } else {
-            // It is critical only when it is not running in Android application process
-            if (MainActivity.getInstance() == null) {
-                System.err.println("Failed to acquire native library. Did you install the right apk? Try the universal one.");
-                System.exit(134);
-            }
+            if (tryLoad(dataLib, "/data/data"))
+                return;
+        }
+
+        if (MainActivity.getInstance() == null) {
+            System.err.println("Failed to load native library. Did you install the right apk? Try the universal one.");
+            System.exit(134);
         }
     }
 }

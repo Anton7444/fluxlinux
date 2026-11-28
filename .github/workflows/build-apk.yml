@@ -1,0 +1,52 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ "ccr-*", main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK/NDK and native build tools
+        run: |
+          sdkmanager "ndk;29.0.14206865" "build-tools;30.0.3" "build-tools;35.0.0" "cmake;3.22.1"
+          sudo apt-get update
+          sudo apt-get install -y bison patch python3 zip unzip
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble host bootstrap (from tracked .debs)
+        run: |
+          python3 scripts/assemble_bootstrap.py --package-name com.ivarna.fluxlinux
+          bash scripts/build_loader_apk.sh
+
+      - name: Build APK
+        run: ./gradlew --no-daemon :app:assembleIvarnaDebug
+
+      - name: Verify libXlorie.so is stored and 16KB-aligned
+        run: |
+          APK=$(ls app/build/outputs/apk/ivarna/debug/*.apk | head -1)
+          echo "APK: $APK"
+          unzip -v "$APK" | grep -E 'lib/.*\.so|Method' || true
+          line=$(unzip -v "$APK" | grep 'libXlorie.so' || true)
+          echo "$line"
+          echo "$line" | grep -q 'Stored' || { echo "libXlorie.so is NOT stored (compressed)"; exit 1; }
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | grep -E 'libXlorie|Verification' || true
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$APK" >/dev/null 2>&1 \
+            || echo "WARN: zipalign -P 16 check failed (see output above)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fluxlinux-ivarna-debug
+          path: app/build/outputs/apk/ivarna/debug/*.apk

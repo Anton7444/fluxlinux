@@ -125,6 +125,12 @@ android {
         compose = true
         buildConfig = true
     }
+    androidResources {
+        // libXlorie.so must be stored (not deflated) so the linker can map it directly
+        // from base.apk; AGP then also page-aligns it. libbash/libproot/pulse stay
+        // extracted via useLegacyPackaging below.
+        noCompress += "libXlorie.so"
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
