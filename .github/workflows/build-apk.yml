@@ -16,11 +16,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install SDK/NDK and native build tools
         run: |
-          sdkmanager "ndk;29.0.14206865" "build-tools;30.0.3" "build-tools;35.0.0" "cmake;3.22.1"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "build-tools;30.0.3" "build-tools;35.0.0" "cmake;3.22.1"
           sudo apt-get update
           sudo apt-get install -y bison patch python3 zip unzip
 
