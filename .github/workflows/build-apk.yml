@@ -32,22 +32,44 @@ jobs:
           python3 scripts/assemble_bootstrap.py --package-name com.ivarna.fluxlinux
           bash scripts/build_loader_apk.sh
 
-      - name: Build APK
-        run: ./gradlew --no-daemon :app:assembleIvarnaDebug
+      - name: Build release APK (unsigned)
+        run: ./gradlew --no-daemon :app:assembleIvarnaRelease
+
+      - name: Sign release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -e
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          IN=$(ls app/build/outputs/apk/ivarna/release/*.apk | head -1)
+          mkdir -p out
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+            PASS="$KEYSTORE_PASSWORD"; ALIAS="$KEY_ALIAS"
+          else
+            echo "No release keystore secrets; generating a throwaway key (APK installs, but updates need the same key)"
+            PASS=fluxlinux; ALIAS=fluxlinux
+            keytool -genkeypair -keystore release.jks -storepass "$PASS" -keypass "$PASS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=FluxLinux CI"
+          fi
+          "$BT/zipalign" -f -P 16 4 "$IN" out/aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-pass pass:"$PASS" --ks-key-alias "$ALIAS" \
+            --out out/fluxlinux-ivarna-release.apk out/aligned.apk
+          rm -f out/aligned.apk out/*.idsig release.jks
+          "$BT/apksigner" verify --verbose out/fluxlinux-ivarna-release.apk | head -5
 
       - name: Verify libXlorie.so is stored and 16KB-aligned
         run: |
-          APK=$(ls app/build/outputs/apk/ivarna/debug/*.apk | head -1)
-          echo "APK: $APK"
-          unzip -v "$APK" | grep -E 'lib/.*\.so|Method' || true
+          APK=out/fluxlinux-ivarna-release.apk
+          unzip -v "$APK" | grep -E 'lib/.*\.so' || true
           line=$(unzip -v "$APK" | grep 'libXlorie.so' || true)
           echo "$line"
           echo "$line" | grep -q 'Stored' || { echo "libXlorie.so is NOT stored (compressed)"; exit 1; }
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | grep -E 'libXlorie|Verification' || true
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$APK" >/dev/null 2>&1 \
-            || echo "WARN: zipalign -P 16 check failed (see output above)"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | grep -E 'libXlorie|Verification'
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fluxlinux-ivarna-debug
-          path: app/build/outputs/apk/ivarna/debug/*.apk
+          name: fluxlinux-ivarna-release
+          path: out/fluxlinux-ivarna-release.apk
